@@ -1,0 +1,75 @@
+# Declarative Zero-Trust MCP Security Policy (Policy-as-Code)
+# Default-Deny: Any (role, tool) or argument not explicitly listed here is BLOCKED.
+
+version: "1.0"
+
+roles:
+  # 1. Intern: Can ONLY run read-only SQL on `orders` (excluding `credit_card`),
+  #    and MUST filter by their authenticated `tenant_id`. Cannot call `fetch_url`.
+  intern:
+    tools:
+      run_sql:
+        allowed_args:
+          query: str
+        guard:
+          type: sql_guard
+          dialect: sqlite
+          allowed_tables:
+            - orders
+          denied_columns:
+            - credit_card
+          require_tenant_filter: true
+          tenant_column: tenant_id
+
+  # 2. Analyst: Can query `orders` (excluding `credit_card`, tenant-scoped)
+  #    AND call `fetch_url` against approved public HTTPS API domains.
+  analyst:
+    tools:
+      run_sql:
+        allowed_args:
+          query: str
+        guard:
+          type: sql_guard
+          dialect: sqlite
+          allowed_tables:
+            - orders
+          denied_columns:
+            - credit_card
+          require_tenant_filter: true
+          tenant_column: tenant_id
+      fetch_url:
+        allowed_args:
+          url: str
+        guard:
+          type: url_guard
+          allowed_domains:
+            - api.github.com
+            - example.com
+          require_https: true
+
+  # 3. Admin: Broader access on `orders` (can view billing columns across tenants)
+  #    and approved HTTPS domains, STILL protected against `DROP TABLE`, `users_secrets`,
+  #    and SSRF private/metadata IPs!
+  admin:
+    tools:
+      run_sql:
+        allowed_args:
+          query: str
+        guard:
+          type: sql_guard
+          dialect: sqlite
+          allowed_tables:
+            - orders
+          denied_columns: []
+          require_tenant_filter: false
+          tenant_column: tenant_id
+      fetch_url:
+        allowed_args:
+          url: str
+        guard:
+          type: url_guard
+          allowed_domains:
+            - api.github.com
+            - example.com
+            - httpbin.org
+          require_https: true

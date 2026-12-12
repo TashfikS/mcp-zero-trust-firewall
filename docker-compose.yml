@@ -1,0 +1,93 @@
+# Zero-Bypass Docker Network Segmentation
+# - `edge_net`: Exposes ONLY the Zero-Trust Proxy (`:8000`) to external AI agents.
+# - `internal_net` (`internal: true`): Isolates Upstream MCP, Redis, and PostgreSQL with
+#   ZERO host port mappings — physically preventing any agent from bypassing `:8000`!
+
+services:
+  firewall:
+    build: .
+    container_name: mcp-zero-trust-firewall
+    ports:
+      - "8000:8000"
+    environment:
+      FIREWALL_HOST: "0.0.0.0"
+      FIREWALL_PORT: "8000"
+      UPSTREAM_MCP_URL: "http://upstream:8001/mcp"
+      REDIS_URL: "redis://redis:6379/0"
+      AUDIT_DATABASE_URL: "postgresql+asyncpg://firewall:firewall_secret@postgres:5432/firewall_audit"
+      FIREWALL_POLICY_PATH: "/app/policies/default.yaml"
+      FIREWALL_JWT_SECRET: "${FIREWALL_JWT_SECRET:-prod-override-me-jwt-hs256-secret-32b!}"
+      FIREWALL_JIT_SECRET: "${FIREWALL_JIT_SECRET:-prod-override-me-jit-hs256-secret-32b!}"
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      upstream:
+        condition: service_started
+    networks:
+      - edge_net
+      - internal_net
+    restart: unless-stopped
+
+  upstream:
+    build: .
+    container_name: mcp-protected-upstream
+    command: ["python", "-m", "demo_upstream.server"]
+    # NOTE: ZERO `ports:` published! Reachable ONLY via `internal_net` with a 30s JIT token.
+    environment:
+      UPSTREAM_HOST: "0.0.0.0"
+      UPSTREAM_PORT: "8001"
+      UPSTREAM_REQUIRE_JIT: "true"
+      # The package's default DB path resolves inside site-packages, which the
+      # non-root user can't write to. /app/data is created and owned by it in the Dockerfile.
+      DEMO_DB_PATH: "/app/data/demo_company.db"
+      REDIS_URL: "redis://redis:6379/0"
+      FIREWALL_JIT_SECRET: "${FIREWALL_JIT_SECRET:-prod-override-me-jit-hs256-secret-32b!}"
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - internal_net
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: mcp-firewall-redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - internal_net
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: mcp-firewall-postgres
+    environment:
+      POSTGRES_USER: "firewall"
+      POSTGRES_PASSWORD: "firewall_secret"
+      POSTGRES_DB: "firewall_audit"
+    volumes:
+      - firewall_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U firewall -d firewall_audit"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - internal_net
+    restart: unless-stopped
+
+networks:
+  edge_net:
+    driver: bridge
+  internal_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  firewall_pgdata:
